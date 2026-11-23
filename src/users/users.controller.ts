@@ -252,13 +252,23 @@ export class UsersController {
   @Get(':id/stats')
   async stats(@Param('id') id: string) {
     try {
-      const wins = await this.prisma.matchParticipant.count({
-        where: { userId: id, outcome: 'WIN' },
-      });
-
-      const losses = await this.prisma.matchParticipant.count({
-        where: { userId: id, outcome: 'LOSS' },
-      });
+      // One read of the same lifetime match records supplies totals and game
+      // breakdowns. Wallets/season resets never change recorded wins or losses.
+      const records = await this.prisma.$queryRaw<
+        { gameId: string; wins: number; losses: number }[]
+      >`
+        SELECT m."gameId",
+          COUNT(*) FILTER (WHERE p.outcome = 'WIN')::int AS wins,
+          COUNT(*) FILTER (WHERE p.outcome = 'LOSS')::int AS losses
+        FROM "MatchParticipant" p JOIN "Match" m ON m.id = p."matchId"
+        WHERE p."userId" = ${id}
+        GROUP BY m."gameId"
+      `;
+      const gameStats = Object.fromEntries(records.map((row) => [row.gameId, {
+        wins: Number(row.wins), losses: Number(row.losses),
+      }]));
+      const wins = records.reduce((total, row) => total + Number(row.wins), 0);
+      const losses = records.reduce((total, row) => total + Number(row.losses), 0);
 
       const user = await this.prisma.user.findUnique({
         where: { id },
@@ -293,6 +303,7 @@ export class UsersController {
         themeId: user.themeId ?? null,
         wins,
         losses,
+        gameStats,
         permanentScore: user.permanentScore ?? 0,
         pearls,
         gamePearls,
