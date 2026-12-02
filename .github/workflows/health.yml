@@ -1,0 +1,23 @@
+name: Production health (read only)
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_run:
+    workflows: [Quality]
+    types: [completed]
+permissions:
+  contents: read
+jobs:
+  health:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: node scripts/production-health.cjs

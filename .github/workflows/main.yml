@@ -4,6 +4,11 @@ on:
   push:
     branches:
       - main
+    # Monitoring and source-only commits never open a production DB connection.
+    paths:
+      - "prisma/migrations/**"
+      - "prisma/schema.prisma"
+  workflow_dispatch:
 
 # Serialize database jobs so two pushes cannot migrate Neon concurrently.
 concurrency:

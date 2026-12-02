@@ -1,0 +1,64 @@
+name: Quality
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # 09:00 Asia/Kuwait (UTC+3). GitHub schedules may start late.
+    - cron: '0 6 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: quality-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm ci
+      - run: npm run build
+      - run: npm test -- --runInBand
+  isolated-database:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: enzily_test
+          POSTGRES_PASSWORD: disposable-ci-only
+          POSTGRES_DB: postgres
+        ports:
+          - 55941:5432
+        options: >-
+          --health-cmd "pg_isready -U enzily_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # A fresh throwaway service. Never substitute secrets.DATABASE_URL here.
+      DATABASE_URL: postgresql://enzily_test:disposable-ci-only@127.0.0.1:55941/postgres?schema=public
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm ci
+      - run: npm run build
+      - name: Create synthetic schema and exercise retention migration
+        run: |
+          npx prisma db push --skip-generate
+          npx prisma db execute --file test/fixtures/rank-retention.sql --schema prisma/schema.prisma
+          npx prisma db execute --file prisma/migrations/20261201000000_preserve_rank_high_water/migration.sql --schema prisma/schema.prisma
+          node test/rank-retention.local.cjs
+          node test/social-auth.local.cjs
