@@ -24,6 +24,7 @@ jobs:
         with:
           node-version: '20'
       - run: npm ci
+      - run: python3 scripts/test_repair_guard.py
       - run: npm run build
       - run: npm test -- --runInBand
   isolated-database:
