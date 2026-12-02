@@ -45,6 +45,8 @@ model VipPurchase {
 }
 
 model User {
+  phoneVerificationDueAt DateTime?
+  socialIdentities SocialIdentity[]
   username String? @unique
   vipPurchases VipPurchase[]
   id                  String               @id @default(uuid())
@@ -86,6 +88,7 @@ model User {
   UserGameWallet      UserGameWallet[]
   UserItem            UserItem[]
   sponsors            UserSponsor[]
+  @@index([phoneVerificationDueAt])
 }
 
 model AuthOtpChallenge {
@@ -334,6 +337,7 @@ model SponsorGame {
 }
 
 model SponsorGameWallet {
+  rankHighWater Int @default(5)
   userId         String
   sponsorCode    String
   gameId         String
@@ -352,6 +356,7 @@ model SponsorGameWallet {
 }
 
 model UserGameWallet {
+  rankHighWater Int @default(5)
   userId         String
   gameId         String
   pearls         Int      @default(5)
@@ -426,6 +431,7 @@ model Dewanyah {
 }
 
 model DewanyahGameWallet {
+  rankHighWater Int @default(5)
   userId         String
   dewanyahId     String
   gameId         String
@@ -553,4 +559,17 @@ model RoomScoreSheet {
   snapshot  Json
   updatedAt DateTime @default(now()) @updatedAt
   room      Room     @relation(fields: [roomCode], references: [code], onDelete: Cascade)
+}
+
+model SocialIdentity {
+  id String @id @default(cuid())
+  userId String
+  provider String
+  subject String
+  clientId String
+  refreshTokenEncrypted String?
+  createdAt DateTime @default(now())
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@unique([provider, subject])
+  @@unique([userId, provider])
 }

@@ -6,6 +6,17 @@ import { ok, err } from '../common/api';
 export class LeaderboardController {
   constructor(private readonly lb: LeaderboardService) {}
 
+  @Get('monthly')
+  async monthly(
+    @Query('seasonYm') ym?: string,
+    @Query('gameId') gameId?: string,
+  ) {
+    return ok(
+      'Monthly champions',
+      await this.lb.monthlyChampions(Number(ym), gameId ?? ''),
+    );
+  }
+
   @Get('global')
   async global(@Query('limit') limit?: string) {
     try {

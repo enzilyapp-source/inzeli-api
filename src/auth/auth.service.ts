@@ -19,7 +19,9 @@ import {
   ensureAllGameWallets,
 } from '../common/pearls';
 import { badgeSnapshot } from '../common/badges';
-import { createHmac, randomInt } from 'crypto';
+import { createHmac, randomInt, randomBytes } from 'crypto';
+import {SocialProvider, socialEnabled, nonceHash, verifySocialToken, exchangeAppleCode} from './social-provider';
+import {SocialAuthDto} from './dto/social-auth.dto';
 
 const REGISTER_OTP_PURPOSE = 'register';
 const PASSWORD_RESET_OTP_PURPOSE = 'password_reset';
@@ -691,6 +693,7 @@ export class AuthService {
       email: user.email,
       phone: user.phone ?? null,
       phoneVerifiedAt: user.phoneVerifiedAt ?? null,
+      phoneVerificationDueAt: user.phoneVerificationDueAt ?? null,
       isTestAccount: user.isTestAccount ?? false,
       displayName: user.displayName,
       permanentScore: user.permanentScore ?? 0,
@@ -719,6 +722,7 @@ export class AuthService {
     const gameBadgeProgress = await ensureAllGameBadgeScores(
       this.prisma,
       userId,
+      gamePearls,
     );
     const values = Object.values(gamePearls ?? {});
     const pearls = values.length ? Math.max(...values) : 0;
@@ -782,6 +786,85 @@ export class AuthService {
       ),
       token,
     };
+  }
+
+  async validateAppleCallback(id:string){
+    const row=await this.prisma.authOtpChallenge.findUnique({where:{id}});
+    return !!row&&!row.usedAt&&row.purpose==='social:apple'&&row.expiresAt.getTime()>Date.now();
+  }
+  async socialChallenge(provider: SocialProvider) {
+    if (!socialEnabled(provider)) throw new BadRequestException('SOCIAL_CONFIG_MISSING');
+    const nonce = randomBytes(32).toString('base64url');
+    const row = await this.prisma.authOtpChallenge.create({data:{phone:'social:'+randomBytes(16).toString('hex'),purpose:'social:'+provider,codeHash:nonceHash(nonce),expiresAt:new Date(Date.now()+300000)}});
+    return {challengeId:row.id,nonce};
+  }
+
+  async socialSignIn(dto: SocialAuthDto, linkUserId?: string) {
+    const challenge=await this.prisma.authOtpChallenge.findUnique({where:{id:dto.challengeId}});
+    if(!challenge||challenge.usedAt||challenge.expiresAt.getTime()<=Date.now()||challenge.purpose!=='social:'+dto.provider) throw new BadRequestException('SOCIAL_CHALLENGE_EXPIRED');
+    const claims=await verifySocialToken(dto.provider,dto.idToken,dto.provider==='apple'?challenge.codeHash:undefined);
+    let existing=await this.prisma.socialIdentity.findUnique({where:{provider_subject:{provider:dto.provider,subject:claims.sub}},include:{user:true}});
+    if(linkUserId&&existing&&existing.userId!==linkUserId)throw new BadRequestException('IDENTITY_IN_USE');
+    const owner=linkUserId?await this.prisma.user.findUnique({where:{id:linkUserId}}):existing?.user;
+    if(owner?.phoneVerificationDueAt&&!owner.phoneVerifiedAt&&owner.phoneVerificationDueAt.getTime()<=Date.now())throw new UnauthorizedException('ACCOUNT_EXPIRED');
+    if(linkUserId&&!owner)throw new UnauthorizedException('ACCOUNT_NOT_FOUND');
+    if(!owner){
+      if(await this.prisma.user.findUnique({where:{email:claims.email.toLowerCase()}}))throw new BadRequestException('ACCOUNT_LINK_REQUIRED');
+      if(!dto.username)throw new BadRequestException('USERNAME_REQUIRED');
+      if(!dto.acceptPhoneDeadline)throw new BadRequestException('PHONE_DEADLINE_CONSENT_REQUIRED');
+    }
+    const username=!owner?normalizeUsername(dto.username):undefined;
+    if(username&&await this.prisma.user.findUnique({where:{username},select:{id:true}}))throw new BadRequestException('USERNAME_TAKEN');
+    let encrypted:string|undefined;
+    const clientId=Array.isArray(claims.aud)?claims.aud[0]:claims.aud;
+    if(dto.provider==='apple'){
+      if(!dto.authorizationCode)throw new BadRequestException('APPLE_CODE_REQUIRED');
+      const exchange=await exchangeAppleCode(clientId,dto.authorizationCode);
+      const checked=await verifySocialToken('apple',exchange.idToken,challenge.codeHash);
+      if(checked.sub!==claims.sub)throw new UnauthorizedException('SOCIAL_TOKEN_INVALID');encrypted=exchange.encrypted;
+    }
+    const user=await this.prisma.$transaction(async tx=>{
+      const used=await tx.authOtpChallenge.updateMany({where:{id:challenge.id,usedAt:null,expiresAt:{gt:new Date()}},data:{usedAt:new Date()}});
+      if(used.count!==1)throw new BadRequestException('SOCIAL_CHALLENGE_EXPIRED');
+      const current=owner??await tx.user.create({data:{email:claims.email.toLowerCase(),displayName:this.normalizeDisplayName(dto.displayName||claims.name||'لاعب إنزلي'),username,phoneVerificationDueAt:new Date(Date.now()+7*86400000)}});
+      if(existing){if(encrypted)await tx.socialIdentity.update({where:{id:existing.id},data:{refreshTokenEncrypted:encrypted,clientId}});}
+      else await tx.socialIdentity.create({data:{userId:current.id,provider:dto.provider,subject:claims.sub,clientId,refreshTokenEncrypted:encrypted}});
+      return current;
+    });
+    return this.createAuthSession(user);
+  }
+
+  async requestAccountPhone(userId:string,rawPhone:string) {
+    const user=await this.prisma.user.findUnique({where:{id:userId}});
+    if(!user)throw new UnauthorizedException('ACCOUNT_NOT_FOUND');
+    if(user.phoneVerificationDueAt&&!user.phoneVerifiedAt&&user.phoneVerificationDueAt.getTime()<=Date.now())throw new UnauthorizedException('ACCOUNT_EXPIRED');
+    const phone=this.normalizePhone(rawPhone),purpose='account-phone:'+userId;
+    const owner=await this.prisma.user.findUnique({where:{phone},select:{id:true}});if(owner&&owner.id!==userId)throw new BadRequestException('PHONE_EXISTS');
+    if(await this.prisma.authOtpChallenge.findFirst({where:{purpose,createdAt:{gte:new Date(Date.now()-this.otpRateWindowSec()*1000)}}}))throw new BadRequestException('OTP_RATE_LIMIT');
+    const code=this.generateOtpCode();
+    const row=await this.prisma.authOtpChallenge.create({data:{phone,purpose,codeHash:this.hashOtp(phone,purpose,code),expiresAt:new Date(Date.now()+this.otpTtlSec()*1000),maxAttempts:this.otpMaxAttempts(),payload:{userId}}});
+    try {
+      const delivery=await this.sendOtpWithFallback(phone,user.email,code,row.id,'sms');
+      if(delivery.channel==='email')throw new BadRequestException('PHONE_OTP_REQUIRED');
+      if(('verifier' in delivery)&&delivery.verifier==='twilio_verify')await this.prisma.authOtpChallenge.update({where:{id:row.id},data:{codeHash:this.hashOtp(phone,purpose,'twilio_verify'),payload:{userId,otpVerifier:'twilio_verify'}}});
+      return {requestId:row.id,phone,channel:delivery.channel,expiresInSec:this.otpTtlSec()};
+    }catch(error){await this.prisma.authOtpChallenge.delete({where:{id:row.id}}).catch(()=>null);throw error;}
+  }
+  async verifyAccountPhone(userId:string,requestId:string,code:string) {
+    const row=await this.prisma.authOtpChallenge.findUnique({where:{id:requestId}});
+    if(!row||row.purpose!=='account-phone:'+userId||row.usedAt)throw new BadRequestException('OTP_NOT_FOUND');
+    if(row.expiresAt.getTime()<=Date.now())throw new BadRequestException('OTP_EXPIRED');
+    if(row.attempts>=row.maxAttempts)throw new BadRequestException('OTP_TOO_MANY_ATTEMPTS');
+    const verifier=(row.payload as any)?.otpVerifier;
+    const approved=verifier==='twilio_verify'?await this.checkTwilioVerifyCode(row.phone,code):this.hashOtp(row.phone,row.purpose,code)===row.codeHash;
+    if(!approved){await this.prisma.authOtpChallenge.updateMany({where:{id:row.id,usedAt:null,attempts:{lt:row.maxAttempts}},data:{attempts:{increment:1}}});throw new BadRequestException('OTP_INVALID');}
+    await this.prisma.$transaction(async tx=>{
+      const used=await tx.authOtpChallenge.updateMany({where:{id:row.id,usedAt:null,expiresAt:{gt:new Date()},attempts:{lt:row.maxAttempts}},data:{usedAt:new Date()}});
+      if(used.count!==1)throw new BadRequestException('OTP_ALREADY_USED');
+      const updated=await tx.user.updateMany({where:{id:userId,OR:[{phoneVerificationDueAt:null},{phoneVerificationDueAt:{gt:new Date()}},{phoneVerifiedAt:{not:null}}]},data:{phone:row.phone,phoneVerifiedAt:new Date(),phoneVerificationDueAt:null}});
+      if(updated.count!==1)throw new UnauthorizedException('ACCOUNT_EXPIRED');
+    });
+    return this.refreshSession(userId);
   }
 
   async usernameAvailability(value: string) {

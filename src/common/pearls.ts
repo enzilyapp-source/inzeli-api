@@ -1,3 +1,4 @@
+import { seasonYm } from './badges';
 // src/common/pearls.ts
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
@@ -32,12 +33,6 @@ const DEFAULT_GAMES = [
   'بلياردو',
 ];
 
-function seasonYm(d = new Date()): number {
-  const y = d.getFullYear();
-  const m = d.getMonth() + 1;
-  return y * 100 + m; // YYYYMM
-}
-
 export function isBadgeLossBufferEnabled(): boolean {
   const raw =
     [
@@ -50,17 +45,70 @@ export function isBadgeLossBufferEnabled(): boolean {
 
 // A wallet can reset on the first read of a new month, before the scheduled job.
 // Persist its final old balance first so leaderboard awards remain reconstructible.
-async function archiveSeasonWallet(tx: TxLike, data: {
-  userId: string; gameId: string; seasonYm: number; pearls: number;
-  scope: 'GENERAL' | 'SPONSOR' | 'DEWANYAH'; sponsorCode?: string; dewanyahId?: string;
-}) {
+async function archiveSeasonWallet(
+  tx: TxLike,
+  data: {
+    userId: string;
+    gameId: string;
+    seasonYm: number;
+    pearls: number;
+    scope: 'GENERAL' | 'SPONSOR' | 'DEWANYAH';
+    sponsorCode?: string;
+    dewanyahId?: string;
+  },
+) {
   if (!data.seasonYm || data.seasonYm >= seasonYm()) return;
   const dedupeKey = `wallet-archive:${data.seasonYm}:${data.scope}:${data.sponsorCode ?? data.dewanyahId ?? ''}:${data.gameId}:${data.userId}`;
-  await tx.timelineEvent.upsert({ where: { dedupeKey }, update: {}, create: {
-    dedupeKey, userId: data.userId, gameId: data.gameId, kind: 'SEASON_WALLET_ARCHIVE',
-    meta: { seasonYm: data.seasonYm, scope: data.scope, pearls: data.pearls,
-      sponsorCode: data.sponsorCode ?? null, dewanyahId: data.dewanyahId ?? null },
-  } });
+  await tx.timelineEvent.upsert({
+    where: { dedupeKey },
+    update: {},
+    create: {
+      dedupeKey,
+      userId: data.userId,
+      gameId: data.gameId,
+      kind: 'SEASON_WALLET_ARCHIVE',
+      meta: {
+        seasonYm: data.seasonYm,
+        scope: data.scope,
+        pearls: data.pearls,
+        sponsorCode: data.sponsorCode ?? null,
+        dewanyahId: data.dewanyahId ?? null,
+      },
+    },
+  });
+}
+
+/** Cosmetic rank progress is permanent; it must never be used to fund a stake. */
+export function retainedRankProgress(
+  monthly: number,
+  highWater: number,
+): number {
+  return Math.max(monthly, highWater >= 10 ? highWater : 5);
+}
+async function rankProgress(
+  client: any,
+  model: string,
+  where: any,
+  monthly: number,
+) {
+  const row = await client[model].findUnique({
+    where,
+    select: { rankHighWater: true },
+  });
+  return retainedRankProgress(monthly, row?.rankHighWater ?? 5);
+}
+export async function rememberRank(
+  client: any,
+  model: string,
+  where: any,
+  score: number,
+) {
+  if (score < 10) return;
+  // Conditional update only raises the stored high water, including concurrent wins.
+  await client[model].updateMany({
+    where: { ...where, rankHighWater: { lt: score } },
+    data: { rankHighWater: score },
+  });
 }
 
 // ---------- helpers ----------
@@ -114,16 +162,33 @@ async function ensureUserGameWallet(
 
   const currentYm = (w?.seasonYm ?? 0) as number;
   if (currentYm !== nowYm) {
-    await archiveSeasonWallet(tx, { userId, gameId, seasonYm: currentYm, pearls: w.pearls, scope: 'GENERAL' });
-    const updated = await client.userGameWallet.update({
-      where: { userId_gameId: { userId, gameId } },
+    await rememberRank(
+      client,
+      'userGameWallet',
+      { userId, gameId },
+      Math.max(w.pearls, w.badgeScore ?? 5),
+    );
+    await archiveSeasonWallet(tx, {
+      userId,
+      gameId,
+      seasonYm: currentYm,
+      pearls: w.pearls,
+      scope: 'GENERAL',
+    });
+    // A concurrent first read may already have reset and earned points.
+    // Compare the old season before resetting; never overwrite its new balance.
+    await client.userGameWallet.updateMany({
+      where: { ...{ userId, gameId }, seasonYm: w?.seasonYm ?? null },
       data: {
         pearls: SEASON_START_PEARLS,
         badgeScore: SEASON_START_BADGE_SCORE,
         badgeLossCount: 0,
         seasonYm: nowYm,
       } as any,
-      select: { pearls: true } as any,
+    });
+    const updated = await client.userGameWallet.findUnique({
+      where: { userId_gameId: { userId, gameId } },
+      select: { pearls: true },
     });
     return (updated?.pearls ?? 0) as number;
   }
@@ -140,13 +205,67 @@ export async function ensureAllGameWallets(tx: TxLike, userId: string) {
   return balances;
 }
 
-export async function ensureAllGameBadgeScores(tx: TxLike, userId: string) {
-  const scores: Record<string, number> = {};
-  const ids = await listGameIds(tx);
-  for (const gameId of ids) {
-    scores[gameId] = await getGameBadgeScore(tx, userId, gameId);
-  }
-  return scores;
+/** A single read serves the display snapshot; raw badge scores still drive awards. */
+export async function ensureAllGameBadgeScores(
+  tx: TxLike,
+  userId: string,
+  balances?: Record<string, number>,
+) {
+  const monthly = balances ?? (await ensureAllGameWallets(tx, userId));
+  const wallets = await tx.userGameWallet.findMany({
+    where: { userId },
+    select: { gameId: true, badgeScore: true, rankHighWater: true },
+  });
+  return Object.fromEntries(
+    Object.entries(monthly).map(([gameId, pearls]) => {
+      const w = wallets.find((w) => w.gameId === gameId);
+      return [
+        gameId,
+        retainedRankProgress(
+          isBadgeLossBufferEnabled() ? (w?.badgeScore ?? 5) : pearls,
+          w?.rankHighWater ?? 5,
+        ),
+      ];
+    }),
+  );
+}
+export async function getRetainedGameProgress(
+  tx: TxLike,
+  userId: string,
+  gameId: string,
+) {
+  return rankProgress(
+    tx,
+    'userGameWallet',
+    { userId_gameId: { userId, gameId } },
+    await getGameBadgeScore(tx, userId, gameId),
+  );
+}
+export async function getRetainedSponsorProgress(
+  tx: TxLike,
+  userId: string,
+  sponsorCode: string,
+  gameId: string,
+) {
+  return rankProgress(
+    tx,
+    'sponsorGameWallet',
+    { userId_sponsorCode_gameId: { userId, sponsorCode, gameId } },
+    await getSponsorBadgeScore(tx, userId, sponsorCode, gameId),
+  );
+}
+export async function getRetainedDewanyahProgress(
+  tx: TxLike,
+  userId: string,
+  dewanyahId: string,
+  gameId: string,
+) {
+  return rankProgress(
+    tx,
+    'dewanyahGameWallet',
+    { userId_dewanyahId_gameId: { userId, dewanyahId, gameId } },
+    await getDewanyahBadgeScore(tx, userId, dewanyahId, gameId),
+  );
 }
 
 // -------------------- REGULAR (User per-game pearls) --------------------
@@ -193,7 +312,18 @@ export async function recordGameBadgeWin(
     } as any,
     select: { badgeScore: true },
   });
-  return (updated?.badgeScore ?? SEASON_START_BADGE_SCORE) as number;
+  await rememberRank(
+    client,
+    'userGameWallet',
+    { userId, gameId },
+    updated?.badgeScore ?? 5,
+  );
+  return rankProgress(
+    client,
+    'userGameWallet',
+    { userId_gameId: { userId, gameId } },
+    updated?.badgeScore ?? 5,
+  );
 }
 
 export async function recordGameBadgeLoss(
@@ -253,10 +383,16 @@ export async function incGamePearls(
     data.badgeScore = current + amount;
     data.badgeLossCount = 0;
   }
-  await client.userGameWallet.update({
+  const updated = await client.userGameWallet.update({
     where: { userId_gameId: { userId, gameId } },
     data,
   });
+  await rememberRank(
+    client,
+    'userGameWallet',
+    { userId, gameId },
+    updated?.pearls ?? current + amount,
+  );
 }
 
 export async function decGamePearls(
@@ -331,16 +467,37 @@ export async function getSponsorPearls(
 
   const currentYm = (w?.seasonYm ?? 0) as number;
   if (currentYm !== nowYm) {
-    await archiveSeasonWallet(tx, { userId, gameId, seasonYm: currentYm, pearls: w.pearls, scope: 'SPONSOR', sponsorCode });
-    const updated = await client.sponsorGameWallet.update({
-      where: { userId_sponsorCode_gameId: { userId, sponsorCode, gameId } },
+    await rememberRank(
+      client,
+      'sponsorGameWallet',
+      { userId, sponsorCode, gameId },
+      Math.max(w.pearls, w.badgeScore ?? 5),
+    );
+    await archiveSeasonWallet(tx, {
+      userId,
+      gameId,
+      seasonYm: currentYm,
+      pearls: w.pearls,
+      scope: 'SPONSOR',
+      sponsorCode,
+    });
+    // A concurrent first read may already have reset and earned points.
+    // Compare the old season before resetting; never overwrite its new balance.
+    await client.sponsorGameWallet.updateMany({
+      where: {
+        ...{ userId, sponsorCode, gameId },
+        seasonYm: w?.seasonYm ?? null,
+      },
       data: {
         pearls: SEASON_START_PEARLS,
         badgeScore: SEASON_START_BADGE_SCORE,
         badgeLossCount: 0,
         seasonYm: nowYm,
       } as any,
-      select: { pearls: true } as any,
+    });
+    const updated = await client.sponsorGameWallet.findUnique({
+      where: { userId_sponsorCode_gameId: { userId, sponsorCode, gameId } },
+      select: { pearls: true },
     });
     return (updated?.pearls ?? 0) as number;
   }
@@ -367,10 +524,16 @@ export async function incSponsorPearls(
     data.badgeScore = current + amount;
     data.badgeLossCount = 0;
   }
-  await client.sponsorGameWallet.update({
+  const updated = await client.sponsorGameWallet.update({
     where: { userId_sponsorCode_gameId: { userId, sponsorCode, gameId } },
     data,
   });
+  await rememberRank(
+    client,
+    'sponsorGameWallet',
+    { userId, sponsorCode, gameId },
+    updated?.pearls ?? current + amount,
+  );
 }
 
 export async function getSponsorBadgeScore(
@@ -412,7 +575,18 @@ export async function recordSponsorBadgeWin(
     } as any,
     select: { badgeScore: true },
   });
-  return (updated?.badgeScore ?? SEASON_START_BADGE_SCORE) as number;
+  await rememberRank(
+    client,
+    'sponsorGameWallet',
+    { userId, sponsorCode, gameId },
+    updated?.badgeScore ?? 5,
+  );
+  return rankProgress(
+    client,
+    'sponsorGameWallet',
+    { userId_sponsorCode_gameId: { userId, sponsorCode, gameId } },
+    updated?.badgeScore ?? 5,
+  );
 }
 
 export async function recordSponsorBadgeLoss(
@@ -505,16 +679,37 @@ export async function getDewanyahPearls(
 
   const currentYm = (w?.seasonYm ?? 0) as number;
   if (currentYm !== nowYm) {
-    await archiveSeasonWallet(tx, { userId, gameId, seasonYm: currentYm, pearls: w.pearls, scope: 'DEWANYAH', dewanyahId });
-    const updated = await client.dewanyahGameWallet.update({
-      where: { userId_dewanyahId_gameId: { userId, dewanyahId, gameId } },
+    await rememberRank(
+      client,
+      'dewanyahGameWallet',
+      { userId, dewanyahId, gameId },
+      Math.max(w.pearls, w.badgeScore ?? 5),
+    );
+    await archiveSeasonWallet(tx, {
+      userId,
+      gameId,
+      seasonYm: currentYm,
+      pearls: w.pearls,
+      scope: 'DEWANYAH',
+      dewanyahId,
+    });
+    // A concurrent first read may already have reset and earned points.
+    // Compare the old season before resetting; never overwrite its new balance.
+    await client.dewanyahGameWallet.updateMany({
+      where: {
+        ...{ userId, dewanyahId, gameId },
+        seasonYm: w?.seasonYm ?? null,
+      },
       data: {
         pearls: SEASON_START_PEARLS,
         badgeScore: SEASON_START_BADGE_SCORE,
         badgeLossCount: 0,
         seasonYm: nowYm,
       } as any,
-      select: { pearls: true } as any,
+    });
+    const updated = await client.dewanyahGameWallet.findUnique({
+      where: { userId_dewanyahId_gameId: { userId, dewanyahId, gameId } },
+      select: { pearls: true },
     });
     return (updated?.pearls ?? 0) as number;
   }
@@ -540,10 +735,16 @@ export async function incDewanyahPearls(
     data.badgeScore = current + amount;
     data.badgeLossCount = 0;
   }
-  await client.dewanyahGameWallet.update({
+  const updated = await client.dewanyahGameWallet.update({
     where: { userId_dewanyahId_gameId: { userId, dewanyahId, gameId } },
     data,
   });
+  await rememberRank(
+    client,
+    'dewanyahGameWallet',
+    { userId, dewanyahId, gameId },
+    updated?.pearls ?? current + amount,
+  );
 }
 
 export async function getDewanyahBadgeScore(
@@ -585,7 +786,18 @@ export async function recordDewanyahBadgeWin(
     } as any,
     select: { badgeScore: true },
   });
-  return (updated?.badgeScore ?? SEASON_START_BADGE_SCORE) as number;
+  await rememberRank(
+    client,
+    'dewanyahGameWallet',
+    { userId, dewanyahId, gameId },
+    updated?.badgeScore ?? 5,
+  );
+  return rankProgress(
+    client,
+    'dewanyahGameWallet',
+    { userId_dewanyahId_gameId: { userId, dewanyahId, gameId } },
+    updated?.badgeScore ?? 5,
+  );
 }
 
 export async function recordDewanyahBadgeLoss(

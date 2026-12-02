@@ -23,15 +23,16 @@ export type BadgeContext = {
 };
 
 export function seasonYm(d = new Date()): number {
-  return d.getFullYear() * 100 + (d.getMonth() + 1);
+  const kuwait = new Date(d.getTime() + 3 * 60 * 60 * 1000);
+  return kuwait.getUTCFullYear() * 100 + (kuwait.getUTCMonth() + 1);
 }
 
 export function seasonRange(ym: number): { gte: Date; lt: Date } {
   const year = Math.floor(ym / 100);
   const month = ym % 100;
   return {
-    gte: new Date(Date.UTC(year, month - 1, 1, 0, 0, 0, 0)),
-    lt: new Date(Date.UTC(year, month, 1, 0, 0, 0, 0)),
+    gte: new Date(Date.UTC(year, month - 1, 1, -3, 0, 0, 0)),
+    lt: new Date(Date.UTC(year, month, 1, -3, 0, 0, 0)),
   };
 }
 

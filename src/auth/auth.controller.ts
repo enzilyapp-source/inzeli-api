@@ -1,4 +1,10 @@
 import {
+  SocialChallengeDto,
+  SocialAuthDto,
+  RequestAccountPhoneDto,
+  VerifyAccountPhoneDto,
+} from './dto/social-auth.dto';
+import {
   Controller,
   Post,
   Body,
@@ -7,6 +13,7 @@ import {
   Req,
   Query,
   Param,
+  Res,
 } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
@@ -21,6 +28,71 @@ import { ok, err } from '../common/api';
 @Controller('auth')
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
+
+  @Post('social/apple/callback')
+  async appleCallback(@Body() body: any, @Res() res: any) {
+    const state = typeof body.state === 'string' ? body.state : '';
+    const challenge =
+      state.length < 200 ? await this.auth.validateAppleCallback(state) : false;
+    if (!challenge) return res.status(400).send('Invalid sign-in state');
+    const values = new URLSearchParams();
+    for (const key of ['state', 'code', 'id_token', 'error']) {
+      if (typeof body[key] === 'string' && body[key].length < 16000)
+        values.set(key, body[key]);
+    }
+    return res.redirect(
+      303,
+      'intent://callback?' +
+        values.toString() +
+        '#Intent;package=com.enzily.app;scheme=signinwithapple;end',
+    );
+  }
+
+  @Post('social/challenge')
+  async socialChallenge(@Body() dto: SocialChallengeDto) {
+    return ok(
+      'Social challenge',
+      await this.auth.socialChallenge(dto.provider),
+    );
+  }
+  @Post('social/login')
+  async socialLogin(@Body() dto: SocialAuthDto) {
+    return ok('Signed in', await this.auth.socialSignIn(dto));
+  }
+  @UseGuards(AuthGuard('jwt'))
+  @Post('social/link')
+  async socialLink(@Req() req: any, @Body() dto: SocialAuthDto) {
+    return ok(
+      'Account linked',
+      await this.auth.socialSignIn(dto, req.user.userId),
+    );
+  }
+  @UseGuards(AuthGuard('jwt'))
+  @Post('phone/request-otp')
+  async accountPhoneRequest(
+    @Req() req: any,
+    @Body() dto: RequestAccountPhoneDto,
+  ) {
+    return ok(
+      'Phone OTP sent',
+      await this.auth.requestAccountPhone(req.user.userId, dto.phone),
+    );
+  }
+  @UseGuards(AuthGuard('jwt'))
+  @Post('phone/verify-otp')
+  async accountPhoneVerify(
+    @Req() req: any,
+    @Body() dto: VerifyAccountPhoneDto,
+  ) {
+    return ok(
+      'Phone verified',
+      await this.auth.verifyAccountPhone(
+        req.user.userId,
+        dto.requestId,
+        dto.code,
+      ),
+    );
+  }
 
   @Get('usernames/:username')
   async usernameAvailability(@Param('username') username: string) {

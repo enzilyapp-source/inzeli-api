@@ -41,3 +41,16 @@ describe('Lifetime user game results', () => {
     expect(unavailable.data).toBeUndefined();
   });
 });
+
+
+it('returns the viewed player cosmetics, including explicit removal', async () => {
+  const findUnique = jest.fn().mockResolvedValue({id: 'public-player',
+    themeId: 'reward_heritage_falcon', frameId: null, cardId: 'reward_banner_good'});
+  const controller = new UsersController({user: {findUnique}, $queryRaw: jest.fn().mockResolvedValue([])} as any);
+  const first: any = await controller.stats('public-player');
+  expect(first.data).toMatchObject({themeId: 'reward_heritage_falcon', frameId: null, cardId: 'reward_banner_good'});
+  expect(findUnique.mock.calls[0][0].select).toMatchObject({themeId: true, frameId: true, cardId: true});
+  findUnique.mockResolvedValue({id: 'public-player', themeId: null, frameId: null, cardId: null});
+  const removed: any = await controller.stats('public-player');
+  expect(removed.data).toMatchObject({themeId: null, frameId: null, cardId: null});
+});

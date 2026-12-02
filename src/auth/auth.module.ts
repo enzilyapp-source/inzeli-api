@@ -1,3 +1,4 @@
+import { SocialExpiryService } from './social-expiry.service';
 import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
@@ -19,7 +20,13 @@ import { PrismaService } from '../prisma.service';
       },
     }),
   ],
-  providers: [AuthService, JwtStrategy, PrismaService, AdminGuard],
+  providers: [
+    AuthService,
+    JwtStrategy,
+    PrismaService,
+    AdminGuard,
+    SocialExpiryService,
+  ],
   controllers: [AuthController],
   exports: [AuthService, AdminGuard],
 })

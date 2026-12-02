@@ -1,3 +1,4 @@
+import {deleteAccountData,revokeLinkedApple} from './account-deletion';
 import { assertChallengeRewardAccess } from '../store/challenge-rewards';
 import { normalizeUsername, usernameWriteError } from '../common/username';
 // src/users/users.controller.ts
@@ -50,29 +51,8 @@ export class UsersController {
   async deleteMe(@Req() req: any) {
     const userId = req.user.userId;
     try {
-      await this.prisma.$transaction(async (tx) => {
-        // Remove any dewanyahs owned by the user to avoid orphaned records
-        await tx.dewanyah.deleteMany({ where: { ownerUserId: userId } });
-
-        // Clean up all relations that might block user deletion
-        await tx.dewanyahRequest.deleteMany({ where: { userId } });
-        await tx.dewanyahMember.deleteMany({ where: { userId } });
-        await tx.roomPlayer.deleteMany({ where: { userId } });
-        await tx.roomStake.deleteMany({ where: { userId } });
-        await tx.room.deleteMany({ where: { hostUserId: userId } });
-        await tx.matchParticipant.deleteMany({ where: { userId } });
-        await tx.timelineEvent.deleteMany({ where: { userId } });
-        await tx.userItem.deleteMany({ where: { userId } });
-        await tx.userSponsor.deleteMany({ where: { userId } });
-        await tx.userGameStat.deleteMany({ where: { userId } });
-        await tx.userGameWallet.deleteMany({ where: { userId } });
-        await tx.sponsorGameWallet.deleteMany({ where: { userId } });
-        await tx.dewanyahGameWallet.deleteMany({ where: { userId } });
-        await tx.sponsorGameStat.deleteMany({ where: { userId } });
-
-        // Finally, delete the user
-        await tx.user.delete({ where: { id: userId } });
-      });
+      await revokeLinkedApple(this.prisma,userId);
+      await this.prisma.$transaction(async tx => deleteAccountData(tx,userId));
 
       return ok('Account deleted', { deleted: true });
     } catch (e: any) {
@@ -89,7 +69,7 @@ export class UsersController {
 
       const user = await this.prisma.user.findUnique({
         where: { id: userId },
-        select: this._publicUserSelect,
+        select: {...this._publicUserSelect,phone:true,phoneVerifiedAt:true,phoneVerificationDueAt:true},
       });
 
       if (!user) return err('USER_NOT_FOUND', 'USER_NOT_FOUND');
@@ -98,6 +78,7 @@ export class UsersController {
       const gameBadgeProgress = await ensureAllGameBadgeScores(
         this.prisma,
         userId,
+        gamePearls,
       );
       const pearls = await getPearls(this.prisma, userId);
       const badges = await badgeSnapshot(this.prisma, userId);
@@ -282,13 +263,15 @@ export class UsersController {
           avatarPath: true,
           vipUntil: true,
           themeId: true,
+          frameId: true,
+          cardId: true,
         },
       });
 
       if (!user) return err('USER_NOT_FOUND', 'USER_NOT_FOUND');
 
       const gamePearls = await ensureAllGameWallets(this.prisma, id);
-      const gameBadgeProgress = await ensureAllGameBadgeScores(this.prisma, id);
+      const gameBadgeProgress = await ensureAllGameBadgeScores(this.prisma, id, gamePearls);
       const pearls = await getPearls(this.prisma, id);
       const badges = await badgeSnapshot(this.prisma, id);
 
@@ -301,6 +284,8 @@ export class UsersController {
         avatarPath: user.avatarPath ?? null,
         vipUntil: user.vipUntil ?? null,
         themeId: user.themeId ?? null,
+        frameId: user.frameId ?? null,
+        cardId: user.cardId ?? null,
         wins,
         losses,
         gameStats,

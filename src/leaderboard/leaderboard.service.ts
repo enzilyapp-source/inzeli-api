@@ -1,10 +1,85 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
 import { seasonRange, seasonYm } from '../common/badges';
 
 @Injectable()
 export class LeaderboardService {
   constructor(private prisma: PrismaService) {}
+
+  /** Completed, immutable seasons only. Account appearance is current; scores are historical. */
+  async monthlyChampions(ym: number, gameId: string) {
+    const current = seasonYm();
+    if (
+      !Number.isInteger(ym) ||
+      ym < 200001 ||
+      ym % 100 < 1 ||
+      ym % 100 > 12 ||
+      ym >= current ||
+      !gameId
+    ) {
+      throw new BadRequestException('INVALID_COMPLETED_MONTH');
+    }
+    const game = await this.prisma.game.findUnique({
+      where: { id: gameId },
+      select: { mainVisible: true },
+    });
+    if (!game || !game.mainVisible) return { seasonYm: ym, gameId, rows: [] };
+    const snapshots = await this.prisma.monthlyLeaderboardSnapshot.findMany({
+      where: {
+        seasonYm: ym,
+        gameId,
+        scope: 'GENERAL',
+        reason: 'monthly_final',
+      },
+      orderBy: [{ rank: 'asc' }, { id: 'asc' }],
+      take: 10,
+    });
+    const users = await this.prisma.user.findMany({
+      where: {
+        id: {
+          in: snapshots.flatMap((s) =>
+            s.leaderUserId ? [s.leaderUserId] : [],
+          ),
+        },
+        hideFromLeaderboard: false,
+        isTestAccount: false,
+      },
+      select: {
+        id: true,
+        displayName: true,
+        publicId: true,
+        avatarBase64: true,
+        avatarPath: true,
+        themeId: true,
+        frameId: true,
+        cardId: true,
+      },
+    });
+    return {
+      seasonYm: ym,
+      gameId,
+      rows: snapshots.flatMap((s) => {
+        const user = users.find((u) => u.id === s.leaderUserId);
+        return user
+          ? [
+              {
+                ...user,
+                userId: user.id,
+                rank: s.rank,
+                pearls: s.pearls,
+                wins: s.wins,
+                losses: s.losses,
+                playedCount: s.playedCount,
+              },
+            ]
+          : [];
+      }),
+    };
+  }
 
   private currentSeason() {
     const ym = seasonYm();
@@ -114,11 +189,13 @@ export class LeaderboardService {
 
   async gameLeaderboard(gameId: string, limit = 50) {
     // ensure game exists (seed if needed)
-    await this.prisma.game.upsert({
+    const game = await this.prisma.game.upsert({
       where: { id: gameId },
       update: {},
       create: { id: gameId, name: gameId, category: 'عام' },
     });
+
+    if (!game.mainVisible) return { scope: 'GAME', gameId, rows: [] };
 
     const FALLBACK_PEARLS = 5;
     const currentSeason = this.currentSeason();

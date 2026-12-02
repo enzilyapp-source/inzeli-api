@@ -1,3 +1,4 @@
+import { rememberRank } from '../common/pearls';
 import { APP_NOTIFICATION_KIND } from '../common/app-notifications';
 import { MonthlyAwardsService, previousSeason } from './monthly_awards.service';
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
@@ -107,7 +108,7 @@ export class SeasonResetService implements OnModuleInit, OnModuleDestroy {
           notificationType: 'season_reset',
           titleAr: 'انتهى السيزن الشهري',
           messageAr:
-            'انتهى السيزن ورجعت اللآلئ إلى ٥. الليدربورد بدأ من جديد، والمستويات محفوظة.',
+            'بدأ رصيد الشهر من ٥. لآلئ المستوى المحفوظة والأنواط باقية، والتقدم يزيد بعد تجاوز رصيدك السابق.',
           data: {
             type: 'season_reset',
             seasonYm: ym,
@@ -119,11 +120,10 @@ export class SeasonResetService implements OnModuleInit, OnModuleDestroy {
     });
     return this.sendBroadcast({
       titleAr: 'انتهى السيزن الشهري',
-      messageAr:
-        'انتهى السيزن ورجعت اللآلئ إلى ٥. الليدربورد بدأ من جديد، والتصنيفات محفوظة.',
+      messageAr: 'بدأ رصيد الشهر من ٥ مع الاحتفاظ بلآلئ المستوى والأنواط.',
       titleEn: 'Monthly season ended',
       messageEn:
-        'The season ended and pearls are back to 5. Leaderboards restarted, and badges are saved.',
+        'Monthly balances restarted at 5. Earned rank progress and badges are retained until the new balance surpasses them.',
       data: {
         inAppNotificationId: inbox.id,
         type: SEASON_RESET_KIND,
@@ -202,6 +202,12 @@ export class SeasonResetService implements OnModuleInit, OnModuleDestroy {
             },
           });
           for (const wallet of userWallets) {
+            await rememberRank(
+              tx,
+              'userGameWallet',
+              { userId: wallet.userId, gameId: wallet.gameId },
+              Math.max(wallet.pearls, wallet.badgeScore),
+            );
             badgeAwards += await awardBadgesForBalance(tx, {
               userId: wallet.userId,
               balance: badgeLossBufferEnabled
@@ -225,6 +231,16 @@ export class SeasonResetService implements OnModuleInit, OnModuleDestroy {
             },
           });
           for (const wallet of sponsorWallets) {
+            await rememberRank(
+              tx,
+              'sponsorGameWallet',
+              {
+                userId: wallet.userId,
+                gameId: wallet.gameId,
+                sponsorCode: wallet.sponsorCode,
+              },
+              Math.max(wallet.pearls, wallet.badgeScore),
+            );
             badgeAwards += await awardBadgesForBalance(tx, {
               userId: wallet.userId,
               balance: badgeLossBufferEnabled
@@ -251,6 +267,16 @@ export class SeasonResetService implements OnModuleInit, OnModuleDestroy {
             },
           });
           for (const wallet of dewanyahWallets) {
+            await rememberRank(
+              tx,
+              'dewanyahGameWallet',
+              {
+                userId: wallet.userId,
+                gameId: wallet.gameId,
+                dewanyahId: wallet.dewanyahId,
+              },
+              Math.max(wallet.pearls, wallet.badgeScore),
+            );
             badgeAwards += await awardBadgesForBalance(tx, {
               userId: wallet.userId,
               balance: badgeLossBufferEnabled
