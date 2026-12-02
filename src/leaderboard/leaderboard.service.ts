@@ -10,6 +10,37 @@ import { seasonRange, seasonYm } from '../common/badges';
 export class LeaderboardService {
   constructor(private prisma: PrismaService) {}
 
+  /** Add current public appearance without changing ranking or stored scores. */
+  async withPlayerAppearance<T extends { rows: { userId: string }[] }>(
+    board: T,
+  ) {
+    if (!board.rows.length) return board;
+    const users = await this.prisma.user.findMany({
+      where: {
+        id: { in: [...new Set(board.rows.map((row) => row.userId))] },
+        hideFromLeaderboard: false,
+      },
+      select: {
+        id: true,
+        avatarBase64: true,
+        avatarPath: true,
+        themeId: true,
+        frameId: true,
+        cardId: true,
+      },
+    });
+    const appearances = new Map(
+      users.map(({ id, ...appearance }) => [id, appearance]),
+    );
+    return {
+      ...board,
+      rows: board.rows.map((row) => ({
+        ...row,
+        ...appearances.get(row.userId),
+      })),
+    };
+  }
+
   /** Completed, immutable seasons only. Account appearance is current; scores are historical. */
   async monthlyChampions(ym: number, gameId: string) {
     const current = seasonYm();
