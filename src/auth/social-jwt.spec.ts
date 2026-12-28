@@ -72,3 +72,73 @@ describe('Social deadline access guard', () => {
     ).toBe('u');
   });
 });
+
+describe('Phone verification before play', () => {
+  function fixture(verified = false, legacy = false) {
+    const db: any = {
+      user: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'new-social',
+          email: 'test@local.invalid',
+          phoneVerificationDueAt: legacy
+            ? null
+            : new Date(Date.now() + 86400000),
+          phoneVerifiedAt: verified ? new Date() : null,
+        }),
+      },
+    };
+    return new JwtStrategy(db);
+  }
+  it.each([
+    '/api/rooms',
+    '/api/rooms/join',
+    '/api/rooms/TEST/start',
+    '/API/ROOMS/JOIN',
+    '/api/rooms/?from=mobile',
+    '/api/matches',
+  ])(
+    'blocks unverified social accounts before any play action: %s',
+    async (path) => {
+      await expect(
+        fixture().validate(
+          { method: 'POST', originalUrl: path },
+          { sub: 'new-social', email: '' },
+        ),
+      ).rejects.toThrow('PHONE_VERIFICATION_REQUIRED');
+    },
+  );
+  it('uses the matched Express route for an encoded play URL', async () => {
+    await expect(fixture().validate(
+      { method: 'POST', originalUrl: '/api/%72ooms', route: { path: '/api/rooms' } },
+      { sub: 'new-social', email: '' },
+    )).rejects.toThrow('PHONE_VERIFICATION_REQUIRED');
+  });
+  it.each([
+    '/api/auth/phone/request-otp',
+    '/api/auth/phone/verify-otp',
+    '/api/rooms/TEST/result',
+    '/api/rooms/TEST/cancel',
+  ])('preserves OTP and finishing existing games: %s', async (path) => {
+    expect(
+      (
+        await fixture().validate(
+          { method: 'POST', originalUrl: path },
+          { sub: 'new-social', email: '' },
+        )
+      ).userId,
+    ).toBe('new-social');
+  });
+  it.each([
+    [true, false],
+    [false, true],
+  ])('allows verified and legacy accounts', async (verified, legacy) => {
+    expect(
+      (
+        await fixture(verified, legacy).validate(
+          { method: 'POST', originalUrl: '/api/rooms' },
+          { sub: 'new-social', email: '' },
+        )
+      ).userId,
+    ).toBe('new-social');
+  });
+});

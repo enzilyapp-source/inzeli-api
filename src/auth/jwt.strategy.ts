@@ -1,6 +1,10 @@
 import { PrismaService } from '../prisma.service';
 import { phoneDeadlineExpired } from './social-expiry.service';
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  Injectable,
+  UnauthorizedException,
+  ForbiddenException,
+} from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 
@@ -57,6 +61,21 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         }));
       if (!readStatus && !finishing)
         throw new UnauthorizedException('ACCOUNT_EXPIRED');
+    }
+    // Restrict only beginning play. Profile, OTP, help and finishing an
+    // existing game remain accessible. Null deadlines mean legacy accounts.
+    // Express route matching is case insensitive. Prefer the matched route so
+    // encoded or differently cased URLs cannot bypass the play restriction.
+    const routePath = typeof req.route?.path === 'string'
+      ? req.route.path
+      : (req.originalUrl ?? '').split('?')[0];
+    const playPath = routePath.toLowerCase().replace(/\/$/, '');
+    const beginsPlay =
+      req.method === 'POST' &&
+      (['/api/rooms', '/api/rooms/join', '/api/matches'].includes(playPath) ||
+        /^\/api\/rooms\/[^/]+\/start$/.test(playPath));
+    if (beginsPlay && user.phoneVerificationDueAt && !user.phoneVerifiedAt) {
+      throw new ForbiddenException('PHONE_VERIFICATION_REQUIRED');
     }
     return { userId: user.id, email: user.email };
   }

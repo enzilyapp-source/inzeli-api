@@ -823,6 +823,8 @@ export class RoomsService implements OnModuleInit, OnModuleDestroy {
                 pearls: true,
                 creditPoints: true,
                 permanentScore: true,
+                phoneVerificationDueAt: true,
+                phoneVerifiedAt: true,
               },
             },
           },
@@ -841,6 +843,9 @@ export class RoomsService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException('NEED_TWO_PLAYERS');
 
     for (const p of room.players) {
+      if (p.user?.phoneVerificationDueAt && !p.user.phoneVerifiedAt) {
+        throw new ForbiddenException('PLAYER_PHONE_VERIFICATION_REQUIRED');
+      }
       await this.assertUserHasNoActiveRoom(p.userId, code);
     }
 

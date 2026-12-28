@@ -1,3 +1,5 @@
+import { Transform } from 'class-transformer';
+import { normalizeAuthDigits } from '../normalize-auth-digits';
 import {
   IsEmail,
   IsString,
@@ -28,6 +30,7 @@ export class RequestRegisterOtpDto {
   @MaxLength(40)
   displayName!: string;
 
+  @Transform(({ value }) => normalizeAuthDigits(value))
   @IsNotEmpty()
   @Matches(/^[0-9+][0-9\s-]{7,20}$/)
   phone!: string;

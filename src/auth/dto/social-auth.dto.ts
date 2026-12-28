@@ -1,3 +1,5 @@
+import { Transform } from 'class-transformer';
+import { normalizeAuthDigits } from '../normalize-auth-digits';
 import {
   IsIn,
   IsString,
@@ -18,9 +20,11 @@ export class SocialAuthDto extends SocialChallengeDto {
   @IsOptional() @IsBoolean() acceptPhoneDeadline?: boolean;
 }
 export class RequestAccountPhoneDto {
+  @Transform(({ value }) => normalizeAuthDigits(value))
   @IsString() @Matches(/^\+?[0-9\s-]{8,20}$/) phone!: string;
 }
 export class VerifyAccountPhoneDto {
   @IsString() @MaxLength(200) requestId!: string;
+  @Transform(({ value }) => normalizeAuthDigits(value))
   @IsString() @Matches(/^\d{4,8}$/) code!: string;
 }
