@@ -1,5 +1,6 @@
 // src/app.module.ts
 import { OperationsModule } from './operations/operations.module';
+import { SupportModule } from './support/support.module';
 import { Module } from '@nestjs/common';
 import { RoomsModule } from './rooms/rooms.module';
 import { AuthModule } from './auth/auth.module';
@@ -15,6 +16,7 @@ import { NotificationsModule } from './notifications/notifications.module';
 
 @Module({
   imports: [
+    ...(process.env.SUPPORT_BRIDGE_ENABLED === 'true' ? [SupportModule] : []),
     OperationsModule,
     RoomsModule,
     AuthModule,

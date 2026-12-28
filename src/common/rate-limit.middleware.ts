@@ -15,6 +15,16 @@ const buckets = new Map<string, Bucket>();
 
 const rules: Rule[] = [
   {
+    match: (req) => req.method === 'POST' && req.originalUrl.split('?')[0] === '/api/support/conversations',
+    windowMs: 300_000,
+    max: 5,
+  },
+  {
+    match: (req) => req.originalUrl.startsWith('/api/support/'),
+    windowMs: 60_000,
+    max: 30,
+  },
+  {
     match: (req) => req.originalUrl.startsWith('/api/auth/'),
     windowMs: 60_000,
     max: 30,
@@ -47,6 +57,7 @@ function clientIp(req: Request): string {
 
 function bucketPath(req: Request): string {
   const path = req.originalUrl.split('?')[0];
+  if (path.startsWith('/api/support/')) return '/api/support';
   // Companion score polling must not consume the room refresh/result-vote bucket.
   const scoreSheet = /^\/api\/rooms\/([^/]+)\/score-sheet(?:\/roster)?$/.exec(path);
   if (scoreSheet) return `/api/score-sheet/${scoreSheet[1]}`;
