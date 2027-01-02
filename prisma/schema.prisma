@@ -224,6 +224,8 @@ model UserBadgeAward {
 model Room {
   scoreSheet        RoomScoreSheet?
   code              String           @id
+  // Null preserves legacy room behavior; explicit mode wins over old team assignments.
+  teamMode          Boolean?
   gameId            String
   hostUserId        String
   sponsorCode       String?

@@ -130,3 +130,38 @@ describe('Optional room score sheet', () => {
     expect(prisma.room.findUnique).toHaveBeenCalled();
   });
 });
+
+describe('Spita explicit room mode', () => {
+  it.each([false, true])(
+    'accepts saved mode %s and rejects the opposite mode',
+    async (teamMode) => {
+      const { service, room, snapshot, prisma } = setup();
+      Object.assign(room, {
+        gameId: 'سبيتة',
+        teamMode,
+        players: Array.from({ length: 6 }, (_, i) => ({
+          userId: i === 0 ? 'host' : `p${i}`,
+          team: i < 3 ? 'A' : 'B',
+        })),
+      });
+      snapshot.kind = 'spita';
+      snapshot.rosterIds = room.players.map((p) => p.userId);
+      snapshot.teamMode = !teamMode;
+      snapshot.teams = Object.fromEntries(
+        room.players.map((p) => [p.userId, !teamMode ? p.team : null]),
+      );
+      snapshot.storage = { 'qaed.spita.v1': JSON.stringify({ version: 2 }) };
+      await expect(
+        service.write('ABCD', 'host', { revision: 0, snapshot }),
+      ).rejects.toThrow('SCORE_SHEET_MODE_INVALID');
+      expect(prisma.roomScoreSheet.create).not.toHaveBeenCalled();
+      snapshot.teamMode = teamMode;
+      snapshot.teams = Object.fromEntries(
+        room.players.map((p) => [p.userId, teamMode ? p.team : null]),
+      );
+      await expect(
+        service.write('ABCD', 'host', { revision: 0, snapshot }),
+      ).resolves.toMatchObject({ revision: 1 });
+    },
+  );
+});

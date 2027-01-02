@@ -83,6 +83,7 @@ export class RoomsController {
       targetWinPoints?: number;
       allowZeroCredit?: boolean;
       timerSec?: number;
+      teamMode?: boolean;
     },
   ) {
     try {
@@ -187,6 +188,24 @@ export class RoomsController {
       );
     } catch (e: any) {
       return err(e?.message || 'Set points failed', e?.message);
+    }
+  }
+
+  // Explicit Spita mode is shared by all clients, independently of player teams.
+  @UseGuards(AuthGuard('jwt'))
+  @Post(':code/play-mode')
+  async setPlayMode(
+    @Req() req: any,
+    @Param('code') code: string,
+    @Body() body: { teamMode: boolean },
+  ) {
+    try {
+      return ok(
+        'Play mode saved',
+        await this.rooms.setPlayMode(code, getReqUserId(req), body?.teamMode),
+      );
+    } catch (e: any) {
+      return err(e?.message || 'Play mode failed', e?.message);
     }
   }
 

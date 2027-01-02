@@ -808,6 +808,7 @@ export class RoomsService implements OnModuleInit, OnModuleDestroy {
       targetWinPoints?: number;
       allowZeroCredit?: boolean;
       timerSec?: number;
+      teamMode?: boolean;
     },
   ) {
     const room = await this.prisma.room.findUnique({
@@ -861,6 +862,24 @@ export class RoomsService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
+    // New clients commit the host's choice at start. Old clients omit this field.
+    if (
+      room.gameId === 'سبيتة' &&
+      params.teamMode !== undefined &&
+      typeof params.teamMode !== 'boolean'
+    ) {
+      throw new BadRequestException('ROOM_PLAY_MODE_INVALID');
+    }
+    const spitaMode =
+      room.gameId === 'سبيتة' ? (params.teamMode ?? room.teamMode) : undefined;
+    if (
+      room.gameId === 'سبيتة' &&
+      spitaMode === false &&
+      ![5, 6].includes(room.players.length)
+    ) {
+      throw new BadRequestException('SPITA_SOLO_NEEDS_5_OR_6');
+    }
+
     const target = params.targetWinPoints ?? null;
     const sec = params.timerSec ?? 600;
 
@@ -869,6 +888,7 @@ export class RoomsService implements OnModuleInit, OnModuleDestroy {
       data: {
         status: 'running',
         targetWinPoints: target,
+        ...(typeof spitaMode === 'boolean' ? { teamMode: spitaMode } : {}),
         allowZeroCredit: false,
         timerSec: sec,
         startedAt: new Date(),
@@ -1067,6 +1087,25 @@ export class RoomsService implements OnModuleInit, OnModuleDestroy {
       });
     });
 
+    return this.getByCode(code);
+  }
+
+  async setPlayMode(code: string, actorUserId: string, teamMode: boolean) {
+    if (typeof teamMode !== 'boolean')
+      throw new BadRequestException('ROOM_PLAY_MODE_INVALID');
+    const room = await this.prisma.room.findUnique({ where: { code } });
+    if (!room) throw new NotFoundException('ROOM_NOT_FOUND');
+    if (!actorUserId || room.hostUserId !== actorUserId)
+      throw new ForbiddenException('ONLY_HOST_CAN_SET_MODE');
+    if (room.gameId !== 'سبيتة')
+      throw new BadRequestException('ROOM_PLAY_MODE_UNSUPPORTED');
+    // A running ledger is immutable in mode; never discard its scores to switch.
+    const updated = await this.prisma.room.updateMany({
+      where: { code, hostUserId: actorUserId, status: 'waiting' },
+      data: { teamMode },
+    });
+    if (updated.count !== 1)
+      throw new BadRequestException('PLAY_MODE_ONLY_BEFORE_START');
     return this.getByCode(code);
   }
 

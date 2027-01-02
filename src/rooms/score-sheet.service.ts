@@ -41,6 +41,7 @@ export class ScoreSheetService {
         gameId: true,
         status: true,
         hostUserId: true,
+        teamMode: true,
         players: {
           select: { userId: true, team: true },
           orderBy: { joinedAt: 'asc' },
@@ -122,6 +123,14 @@ export class ScoreSheetService {
       )
     )
       throw new BadRequestException('SCORE_SHEET_ROSTER_INVALID');
+    // Null is legacy. Explicit Spita mode cannot be changed by a stale client.
+    if (
+      room.gameId === 'سبيتة' &&
+      typeof room.teamMode === 'boolean' &&
+      teamMode !== room.teamMode
+    )
+      throw new BadRequestException('SCORE_SHEET_MODE_INVALID');
+
     if (
       !teams ||
       typeof teams !== 'object' ||
